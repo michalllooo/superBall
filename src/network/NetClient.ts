@@ -57,8 +57,15 @@ export class NetClient {
   }
 
   private resolveWsUrl(): string {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${window.location.host}/ws`;
+    const customBase = (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim();
+    if (customBase) {
+      const normalized = customBase.replace(/\/+$/, '');
+      if (normalized.startsWith('ws://') || normalized.startsWith('wss://')) {
+        return normalized.endsWith('/ws') ? normalized : `${normalized}/ws`;
+      }
+      return `${normalized.replace(/^http/i, 'ws')}/ws`;
+    }
+    return `${window.location.origin.replace(/^http/i, 'ws')}/ws`;
   }
 
   connect(): void {

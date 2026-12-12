@@ -96,27 +96,25 @@ export function clampAvatar(v: string): string {
 }
 
 export function getRoomCodeFromUrl(): string | null {
-  const raw = new URLSearchParams(window.location.search).get('room');
+  const pathMatch = window.location.pathname.match(/^\/room\/([A-Za-z0-9_-]+)\/?$/);
+  const raw = pathMatch?.[1] ?? new URLSearchParams(window.location.search).get('room');
   const clean = raw ? raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
   return clean.length >= 3 ? clean : null;
 }
 
 export function setRoomCodeInUrl(code: string | null): void {
   const url = new URL(window.location.href);
+  url.searchParams.delete('room');
   if (code) {
-    url.searchParams.set('room', code.toUpperCase());
-  } else {
-    url.searchParams.delete('room');
+    url.pathname = `/room/${code.toUpperCase()}`;
+  } else if (url.pathname.startsWith('/room/')) {
+    url.pathname = '/';
   }
   window.history.replaceState({}, '', url.toString());
 }
 
 export function buildRoomInviteUrl(code: string): string {
-  const url = new URL(window.location.href);
-  url.search = '';
-  url.hash = '';
-  url.searchParams.set('room', code.toUpperCase());
-  return url.toString();
+  return `${window.location.origin}/room/${code.toUpperCase()}`;
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {

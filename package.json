@@ -1,13 +1,18 @@
 {
   "name": "superball",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "vite",
-    "server": "tsx server/index.ts",
-    "start": "npm run build && tsx server/index.ts",
-    "build": "tsc --noEmit && vite build",
+    "build:client": "vite build",
+    "build:server": "vite build --ssr server/index.ts --outDir dist-server",
+    "build": "tsc --noEmit && npm run build:client && npm run build:server",
+    "start": "node dist-server/index.js",
+    "server:dev": "tsx server/index.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test:sim": "tsx scripts/simulate.ts",

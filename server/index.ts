@@ -6,16 +6,25 @@ import { isOriginAllowed } from './security';
 import { WsHub } from './WsHub';
 
 const ROOT = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
-const PORT = Number(process.env.PORT ?? 3001);
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
-  '.json': 'application/json',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
 };
 
 process.on('uncaughtException', (err) => {
@@ -28,16 +37,17 @@ process.on('unhandledRejection', (reason) => {
 
 const server = createServer((req, res) => {
   try {
-    // Security & CORS headers (configured via ALLOWED_ORIGIN in production).
+    // Security & CORS headers (same-origin + optional ALLOWED_ORIGIN).
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Vary', 'Origin');
 
-    const origin = req.headers.origin;
-    if (origin) {
-      if (isOriginAllowed(origin, req.headers.host)) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
+    const rawOrigin = req.headers.origin;
+    if (rawOrigin) {
+      const cleanOrigin = rawOrigin.trim().replace(/\/+$/, '');
+      if (isOriginAllowed(cleanOrigin, req.headers.host)) {
+        res.setHeader('Access-Control-Allow-Origin', cleanOrigin);
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
       } else if ((process.env.ALLOWED_ORIGIN ?? '').trim().length > 0) {
@@ -59,12 +69,6 @@ const server = createServer((req, res) => {
       return;
     }
 
-    if (!existsSync(ROOT)) {
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('SuperBall WebSocket server running (/ws). Run `npm run build` to serve static client here.');
-      return;
-    }
-
     const rawPath = (req.url ?? '/').split('?')[0];
     let decodedPath = '/';
     try {
@@ -75,7 +79,39 @@ const server = createServer((req, res) => {
       return;
     }
 
-    // Strict canonical path traversal check.
+    // 1) Health check endpoint for Render / load balancers.
+    if (decodedPath === '/health') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      res.end(JSON.stringify({ status: 'ok', uptime: Math.round(process.uptime()) }));
+      return;
+    }
+
+    // 2) Never return SPA index.html for WebSocket or API paths.
+    if (decodedPath === '/ws' || decodedPath.startsWith('/ws/')) {
+      res.writeHead(426, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Upgrade Required');
+      return;
+    }
+    if (decodedPath === '/api' || decodedPath.startsWith('/api/')) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Not Found' }));
+      return;
+    }
+
+    if (!existsSync(ROOT)) {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('SuperBall server running (/ws, /health). Run `npm run build` to serve static client.');
+      return;
+    }
+
+    // 3) Strict canonical path traversal check against `dist`.
     const candidate = resolve(ROOT, `.${decodedPath.startsWith('/') ? decodedPath : `/${decodedPath}`}`);
     if (candidate !== ROOT && !candidate.startsWith(`${ROOT}${sep}`)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -83,13 +119,31 @@ const server = createServer((req, res) => {
       return;
     }
 
+    // 4) Serve static file if it exists; otherwise SPA fallback to `index.html` for routes (e.g. /room/ABC123).
     let filePath = candidate;
-    if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
+    const requestedExt = extname(decodedPath).toLowerCase();
+    const isExistingFile = existsSync(filePath) && statSync(filePath).isFile();
+
+    if (!isExistingFile) {
+      if (requestedExt && requestedExt !== '.html') {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+      }
       filePath = resolve(ROOT, 'index.html');
+      if (!existsSync(filePath)) {
+        res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Frontend build index.html missing');
+        return;
+      }
     }
 
     const ext = extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] ?? 'application/octet-stream' });
+    const isImmutableAsset = decodedPath.startsWith('/assets/') && ext !== '.html';
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] ?? 'application/octet-stream',
+      'Cache-Control': isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    });
     if (req.method === 'HEAD') {
       res.end();
       return;
@@ -107,7 +161,15 @@ const server = createServer((req, res) => {
 const hub = new WsHub();
 hub.attach(server, '/ws');
 
-server.listen(PORT, () => {
-  const allowed = (process.env.ALLOWED_ORIGIN ?? '').trim() || 'localhost / LAN (dev default)';
-  console.log(`SuperBall server listening on http://localhost:${PORT} (WebSocket: /ws, ALLOWED_ORIGIN: ${allowed})`);
+server.listen(PORT, HOST, () => {
+  const allowed = (process.env.ALLOWED_ORIGIN ?? '').trim() || 'same-origin + local dev';
+  console.log(`SuperBall server listening on http://${HOST}:${PORT} (WS: /ws, Health: /health, CORS: ${allowed})`);
 });
+
+const shutdown = () => {
+  hub.close();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

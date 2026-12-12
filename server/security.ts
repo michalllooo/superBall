@@ -194,9 +194,18 @@ export class SlidingWindowLimiter {
   }
 }
 
-/** Extracts client IP safely (only trusts `X-Forwarded-For` when `TRUST_PROXY=1`). */
+/**
+ * Extracts client IP safely. Automatically trusts `X-Forwarded-For` behind
+ * Render's reverse proxy (`RENDER=true` / `NODE_ENV=production`) or when
+ * `TRUST_PROXY=1` is explicitly set.
+ */
 export function getClientIp(req: IncomingMessage): string {
-  if (process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true') {
+  const trustProxy =
+    process.env.TRUST_PROXY === '1' ||
+    process.env.TRUST_PROXY === 'true' ||
+    process.env.RENDER === 'true' ||
+    process.env.NODE_ENV === 'production';
+  if (trustProxy) {
     const xff = req.headers['x-forwarded-for'];
     const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim();
     if (first) return normalizeIp(first);
@@ -211,13 +220,25 @@ function normalizeIp(ip: string): string {
 }
 
 /**
- * Validates HTTP `Origin` against `process.env.ALLOWED_ORIGIN` (comma-separated
- * list, or `*`). When `ALLOWED_ORIGIN` is unset, permits same-host and local
- * development origins (`localhost`, `127.0.0.1`, private LAN).
+ * Validates HTTP/WS `Origin` against same-origin (`Host`) and optional
+ * `process.env.ALLOWED_ORIGIN` (comma-separated list, trailing `/` stripped,
+ * or `*`). In local dev (unset `ALLOWED_ORIGIN`), also allows localhost & LAN.
  */
 export function isOriginAllowed(originHeader: string | undefined, hostHeader?: string): boolean {
   const configured = (process.env.ALLOWED_ORIGIN ?? '').trim();
   if (configured === '*') return true;
+
+  // Same-origin requests (frontend served from the exact same host:port) are always valid.
+  if (originHeader && hostHeader) {
+    try {
+      const url = new URL(originHeader);
+      if (url.host.toLowerCase() === hostHeader.trim().toLowerCase()) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
 
   if (configured.length > 0) {
     if (!originHeader) return false;
@@ -229,11 +250,10 @@ export function isOriginAllowed(originHeader: string | undefined, hostHeader?: s
     return allowed.includes(norm);
   }
 
-  // Default dev/self-hosted mode: allow missing origin (CLI/local tools), same host, or local network.
+  // Default dev/self-hosted mode: allow missing origin (CLI/health checks) or local network.
   if (!originHeader) return true;
   try {
     const url = new URL(originHeader);
-    if (hostHeader && url.host.toLowerCase() === hostHeader.toLowerCase()) return true;
     const h = url.hostname.toLowerCase();
     if (
       h === 'localhost' ||
